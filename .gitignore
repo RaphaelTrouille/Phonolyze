@@ -1,0 +1,25 @@
+# --- Système OS X (Mac) ---
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# --- Environnements Virtuels ---
+.venv/
+venv/
+ENV/
+env/
+
+# --- Cache Python et compilation ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# --- IDEs et Éditeurs ---
+.vscode/
+.idea/
+
+# --- Données et Graphiques générés ---
+*.png
+*.jpg
+*.jpeg
+*.svg
