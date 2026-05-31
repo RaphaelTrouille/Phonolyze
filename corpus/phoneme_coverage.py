@@ -5,9 +5,9 @@ import matplotlib.pyplot as plt
 FRENCH_REF = [
     'a', 'i', 'y', 'u', 'e', 'ɛ', 'ø', 'œ', 'o', 'ɔ', 'ə',  # Voyelles
     'ɛ̃', 'ɑ̃', 'ɔ̃', 'œ̃',                                    # Nasales
-    'p', 'b', 't', 'd', 'k', 'g', 'f', 'v', 's', 'z',       # Consonnes
-    'ʃ', 'ʒ', 'ʁ', 'l', 'm', 'n', 'ɲ',                      # Consonnes suite
-    'j', 'w', 'ɥ'                                           # Semi-voyelles
+    'p', 'b', 't', 'd', 'k', 'ɡ', 'f', 'v', 's', 'z',       # Consonnes
+    'ʃ', 'ʒ', 'ʁ', 'l', 'm', 'n', #'ɲ',                      # Consonnes suite
+    'j', 'w', #'ɥ'                                           # Semi-voyelles
 ]
 
 def plot_phoneme_coverage(distribution: Counter, save_path: str = None):
@@ -83,7 +83,7 @@ def calculate_coverage(distribution:Counter) -> dict:
 if __name__ == "__main__":
     from text_analysis import analyze_phoneme_distribution
     phrases = [
-        "La bise et le soleil se disputaient, chacun assurant qu’il était le plus fort. Quand ils ont vu un voyageur quis’avançait, enveloppé dans son manteau, ils sont tombés d’accord que celui qui arriverait le premier à le lui faire ôter serait reconnu comme le plus fort. Alors, la bise s’est mise à souffler de toutes ses forces mais plus elle soufflait, plus le voyageur serrait son manteau autour de lui. Finalement, elle renonça à le lui faire ôter. Alors, le soleil commença à briller et au bout d’un moment le voyageur, réchauffé, ôta son manteau. Ainsi, la bise dut reconnaître que le soleil était le plus fort."
+        "Bad Bunny est un artiste originaire de Porto Rico devenu l’une des figures majeures de la musique contemporaine. Né en 1994, il s’impose rapidement grâce à un style mêlant rap, musiques urbaines et influences caribéennes. Sa voix grave, son rythme particulier et sa manière très libre d’interpréter ses morceaux lui permettent de se distinguer dans un univers musical déjà très compétitif. Avant de connaître le succès, il travaillait dans un supermarché tout en diffusant ses créations sur internet. Ses premières productions attirent rapidement l’attention de producteurs et d’artistes influents, ce qui accélère sa carrière. En quelques années seulement, il devient l’un des chanteurs les plus écoutés au monde et participe à l’évolution de la musique latino-américaine sur la scène internationale. Au-delà de sa musique, Bad Bunny est également connu pour son apparence originale et son goût pour des vêtements souvent extravagants ou inattendus. Il utilise fréquemment la mode comme moyen d’expression personnelle et refuse de se limiter aux codes traditionnels de l’industrie musicale. Cette liberté artistique contribue fortement à son image publique. Ses concerts sont réputés pour leur énergie et leur mise en scène spectaculaire. Jeux de lumière, effets visuels, décors imposants et ambiance festive attirent un public très large. Il aborde aussi régulièrement des sujets sociaux et culturels liés à l’identité, à la jeunesse et aux inégalités. Aujourd’hui, Bad Bunny occupe une place importante dans la musique mondiale et influence une nouvelle génération d’artistes bien au-delà du monde hispanophone."
         ]
     
     dist = analyze_phoneme_distribution(phrases)
@@ -93,4 +93,4 @@ if __name__ == "__main__":
     if stats['missing_phonemes']:
         print(f"Missing phonemes: {stats['missing_phonemes']}")
     
-    plot_phoneme_coverage(dist)
+    plot_phoneme_coverage(dist, "phoneme_coverage.pdf")

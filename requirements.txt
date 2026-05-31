@@ -1,0 +1,7 @@
+matplotlib>=3.8
+num2words>=0.5
+numpy>=1.26
+phonemizer>=3.2
+pydantic>=2.0
+scipy>=1.11
+seaborn>=0.13
