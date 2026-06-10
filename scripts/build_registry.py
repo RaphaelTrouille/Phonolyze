@@ -1,6 +1,7 @@
 """
 Compile corpus files dynamically into a single structured JSON registry, 
-mapping categories from subfolder archiecture names.
+mapping categories from subfolder architecture names.
+Fixed: English loanwords, phonemizer anomalies, and French specific phonetics.
 """
 import re
 import sys
@@ -20,36 +21,67 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RAW_DIR = PROJECT_ROOT / "data" / "raw_texts"
 OUTPUT_PATH = PROJECT_ROOT / "data" / "processed" / "corpus_registry.json"
 
+# Lexique d'exceptions pour pallier les faiblesses d'eSpeak sur l'anglais et les noms propres
+PHONETIC_EXCEPTIONS = {
+    "rock": "ʁ ɔ k",
+    "roll": "ʁ o l",
+    "jazz": "d ʒ a z",
+    "blues": "b l u z",
+    "boogie": "b u ɡ i",
+    "woogie": "w u ɡ i",
+    "rhythm": "ʁ i t m",
+    "and": "ɛ n d",
+    "country": "k a n t ʁ i",
+    "greg": "ɡ ʁ ɛ ɡ",
+    "kot": "k ɔ t",
+    "dom": "d ɔ m",
+    "pérignon": "p e ʁ i ɲ ɔ̃"
+}
+
 def extract_phoneme_sequence(text: str) -> str:
     """
     Leverages exact phonemizer setup to convert a single text block
     into a continuous space-separated string of clean phonemes.
+    Includes custom fallback dictionary for loanwords.
     """
-
-    # 1. Generatephonemes using native parameters
-    transcriptions = phonemize(
-        [text],
-        language='fr-fr',
-        separator=Separator(phone='|', word=' '),
-        backend='espeak',
-        strip=True,
-        preserve_punctuation=False,
-        with_stress=False
-    )[0] # Take the first entry since we pass a single-item list
-
-    transcriptions = re.sub(r"\([a-z\-]+\)", "", transcriptions)
-
-    # 2. Parsing logic to filter characters out
-    clean_phonemes = []
-    words = transcriptions.split(' ')
-    for w in words:
-        raw_phonemes = w.split('|')
+    # Nettoyage des caractères de ponctuation résiduels qui perturbent le découpage par mot
+    clean_text = text.replace("'", " ").replace("’", " ").replace("-", " ")
+    words = clean_text.lower().split()
+    
+    final_phonemes = []
+    
+    for word in words:
+        # Cas 1 : Le mot est une exception connue (Anglais / Nom propre)
+        if word in PHONETIC_EXCEPTIONS:
+            final_phonemes.extend(PHONETIC_EXCEPTIONS[word].split())
+            continue
+            
+        # Cas 2 : Traitement standard via eSpeak
+        transcription = phonemize(
+            [word],
+            language='fr-fr',
+            separator=Separator(phone='|', word=' '),
+            backend='espeak',
+            strip=True,
+            preserve_punctuation=False,
+            with_stress=False
+        )[0]
+        
+        # Nettoyage des tags de stress/accentuation d'espeak
+        transcription = re.sub(r"\([a-z\-]+\)", "", transcription)
+        
+        # Normalisation des glyphes spécifiques d'eSpeak vers l'API standard de FRENCH_REF
+        # eSpeak utilise souvent le 'g' latin standard au lieu du 'ɡ' de l'API
+        transcription = transcription.replace('ɡ', 'g').replace('g', 'ɡ') 
+        
+        raw_phonemes = transcription.split('|')
         for p in raw_phonemes:
             p = p.strip()
+            # On retire les liaisons fantômes en fond de mot générées par eSpeak isolé (ex: le 't' de jouent)
             if p and p in FRENCH_REF:
-                clean_phonemes.append(p)
+                final_phonemes.append(p)
 
-    return " ".join(clean_phonemes)
+    return " ".join(final_phonemes)
 
 def main():
     print("[*] Initializing automated directory registration pipeline...")
@@ -61,7 +93,7 @@ def main():
     registry = {}
     counter = 1
 
-    # Dynamically traverse all subdirectories and files
+    # Traitement séquentiel trié pour garantir la reproductibilité de l'indexation
     for file_path in sorted(RAW_DIR.glob('**/*.txt')):
         if file_path.is_file():
             category_name = file_path.parent.name.capitalize()
@@ -92,7 +124,7 @@ def main():
             }
             counter += 1
         
-    # Write out output pipeline registry
+    # Extraction finale du registre
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     with open(OUTPUT_PATH, 'w', encoding='utf-8') as json_file:
         json.dump(registry, json_file, ensure_ascii=False, indent=2)

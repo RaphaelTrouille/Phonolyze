@@ -9,8 +9,10 @@ class SpeakerSchema(BaseModel):
     gender: Literal["M", "F"] = Field(..., description="Gender identity: M, F")
     native_language: str = Field(..., description="Speaker's first language (L1)")
     region: str = Field(..., description="Geographical region of native speaking")
-    french_level: Literal["A1", "A2", "B1", "B2", "C1", "C2"] = Field(..., description="CEFR level of French proficiency")
-    experience: float = Field(..., ge=0, description="Years of experience speaking French (e.g. studies, living in french speaker country...)")
+    french_level: Literal["A1", "A2", "B1", "B2", "C1", "C2"] = Field(
+        ..., description="CEFR level of French proficiency")
+    experience: float = Field(
+        ..., ge=0, description="Years of experience speaking French (e.g. studies, living in french speaker country...)")
 
     @field_validator('speaker_id')
     @classmethod
@@ -30,3 +32,13 @@ class UtteranceSchema(BaseModel):
     text_normalized: str = Field(..., description="Cleaned text with expanded numbers and acronyms")
     duration_seconds: float = Field(..., ge=0, description="Total audio duration of the recording")
     is_segmented: bool = Field(default=False, description="True if the recording is segmented into smaller parts")
+
+    # Additional fields generated during processing
+    accent: Literal["yes", "no"] = Field(..., description="Presence of non-native accent")
+    gender: Literal["M", "F"] = Field(..., description="Speaker gender, copied from SpeakerSchema")
+    session_id: str = Field(..., description="Session ID, format: ses-XX")
+    recording_timestamp: str = Field(..., description="ISO 8601 timestamp of recording")
+    sample_rate: int = Field(default=44100, description="Sampling frequency")
+    bit_depth: int = Field(default=16, description="PCM bit depth")
+    channels: int = Field(default=1, description="Number of audio channels (1 for mono, 2 for stereo)")
+    filename: str = Field(..., description="BIDS-inspired filename without extension")
