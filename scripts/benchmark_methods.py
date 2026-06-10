@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
 Phonolyze Architectural Benchmarker
-Runs both Diversity and Entropy optimization pipelines to extract
-objective KPIs (Coverage, CV, KL, Wasserstein, Diphone Coverage).
+Compares Entropy vs Joint Entropy+Diphone optimization pipelines.
 
 Optimization: Global exhaustive search over all (4!)^4 = 331,776 assignments.
+Performance: Pre-calculated phoneme vectors and diphone bitmasks.
 
-Reference distribution: French phoneme frequencies estimated from OpenSubtitles
-(spoken French), used to compute KL divergence and Wasserstein distance.
+Methods:
+    entropy         — maximize Shannon entropy of phoneme distribution per session
+    entropy_diphone — maximize weighted sum of entropy + diphone coverage
+                      controlled by alpha parameter (0 = diphones only, 1 = entropy only)
 """
 
 import sys
 import json
 from pathlib import Path
 from itertools import permutations, product
-from collections import Counter
 import numpy as np
 from scipy.stats import wasserstein_distance
 
@@ -25,42 +26,31 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = PROJECT_ROOT / "data" / "processed" / "corpus_registry.json"
 
 # ---------------------------------------------------------------------------
-# Reference phoneme frequencies for spoken French
-# Source: estimated from OpenSubtitles French corpus (OPUS project)
-# https://opus.nlpl.eu/OpenSubtitles.php
-#
-# Order mirrors FRENCH_REF exactly:
-#   Vowels    : a i y u e ɛ ø œ o ɔ ə
-#   Nasals    : ɛ̃ ɑ̃ ɔ̃ œ̃
-#   Consonants: p b t d k ɡ f v s z ʃ ʒ ʁ l m n
-#   Semi-vowels: j w
-#
-# NOTE: ɑ, ɲ, ɥ excluded — commented out in FRENCH_REF.
-# Replace these values with your own OpenSubtitles extraction for accuracy.
+# Reference distribution — spoken French (OpenSubtitles approximation)
+# Replace with real corpus frequencies when available.
 # ---------------------------------------------------------------------------
 FRENCH_SPOKEN_FREQ = {
-    # Vowels
     "a":  0.0800, "i":  0.0750, "y":  0.0350, "u":  0.0600,
     "e":  0.0720, "ɛ":  0.0680, "ø":  0.0150, "œ":  0.0100,
     "o":  0.0350, "ɔ":  0.0400, "ə":  0.0600,
-    # Nasal vowels
     "ɛ̃":  0.0280, "ɑ̃":  0.0300, "ɔ̃":  0.0200, "œ̃":  0.0030,
-    # Consonants
     "p":  0.0250, "b":  0.0150, "t":  0.0450, "d":  0.0280,
     "k":  0.0280, "ɡ":  0.0100, "f":  0.0150, "v":  0.0150,
     "s":  0.0400, "z":  0.0150, "ʃ":  0.0100, "ʒ":  0.0100,
     "ʁ":  0.0400, "l":  0.0350, "m":  0.0250, "n":  0.0300,
-    # Semi-vowels
     "j":  0.0200, "w":  0.0100,
 }
 
-# Theoretical diphone space
-ALL_DIPHONES = set(product(FRENCH_REF, repeat=2))
-TOTAL_DIPHONES_POSSIBLE = len(ALL_DIPHONES)
+# Theoretical max entropy for normalization: log2(N phonemes)
+MAX_ENTROPY = np.log2(len(FRENCH_REF))
+
+# Diphone index mapping for fast set operations
+ALL_DIPHONES     = sorted(product(FRENCH_REF, repeat=2))
+DIPHONE_TO_INDEX = {dp: idx for idx, dp in enumerate(ALL_DIPHONES)}
+TOTAL_DIPHONES   = len(ALL_DIPHONES)  # 33^2 = 1,089
 
 
 def build_reference_vector() -> np.ndarray:
-    """Build a normalized reference frequency vector aligned with FRENCH_REF order."""
     epsilon = 1e-6
     ref = np.array([FRENCH_SPOKEN_FREQ.get(p, epsilon) for p in FRENCH_REF], dtype=float)
     return ref / ref.sum()
@@ -69,11 +59,14 @@ def build_reference_vector() -> np.ndarray:
 FRENCH_REF_PROBS = build_reference_vector()
 
 
+# ---------------------------------------------------------------------------
+# Corpus loading
+# ---------------------------------------------------------------------------
+
 def load_corpus() -> dict:
     """
-    Load corpus registry and build:
-      - phoneme count vectors (for KPIs)
-      - raw text strings (for diphone analysis)
+    Load corpus and pre-compute per-text phoneme vectors and diphone index sets.
+    Pre-computation avoids redundant work inside the 331,776-iteration optimizer.
     """
     with open(REGISTRY_PATH, "r", encoding="utf-8") as f:
         registry = json.load(f)
@@ -83,46 +76,65 @@ def load_corpus() -> dict:
         cat = data["category"]
         if cat not in corpus:
             corpus[cat] = {}
+
         phonemes_list = data["phonemes_api"].split()
+
+        # Phoneme count vector aligned with FRENCH_REF
         counts = [phonemes_list.count(p) for p in FRENCH_REF]
+
+        # Diphone index set — only pairs where both phonemes are in FRENCH_REF
+        diphones_set = frozenset(
+            DIPHONE_TO_INDEX[pair]
+            for i in range(len(phonemes_list) - 1)
+            if (pair := (phonemes_list[i], phonemes_list[i + 1])) in DIPHONE_TO_INDEX
+        )
+
         corpus[cat][text_id] = {
-            "vector": np.array(counts, dtype=float),
-            "text":   data.get("text_raw", ""),
-            "phonemes": data.get("phonemes_api", ""),
+            "vector":       np.array(counts, dtype=float),
+            "diphones_set": diphones_set,
         }
 
     return corpus
-
-
-def get_vector(corpus: dict, cat: str, text_id: str) -> np.ndarray:
-    """Convenience accessor for the phoneme count vector of a text."""
-    return corpus[cat][text_id]["vector"]
-
-
-def get_text(corpus: dict, cat: str, text_id: str) -> str:
-    """Convenience accessor for the raw text of a text."""
-    return corpus[cat][text_id]["text"]
 
 
 # ---------------------------------------------------------------------------
 # Scoring
 # ---------------------------------------------------------------------------
 
-def compute_score(combined: np.ndarray, method: str) -> float:
-    """Compute the optimization score for a combined phoneme vector."""
-    if method == "entropy":
-        total = np.sum(combined)
-        if total == 0:
-            return 0.0
-        probs = combined / total
-        probs = probs[probs > 0]
-        return float(-np.sum(probs * np.log2(probs)))
-    else:  # diversity
-        return float(np.count_nonzero(combined))
+def compute_score(combined_vector: np.ndarray, combined_diphones: frozenset, method: str, alpha: float) -> float:
+    """
+    Compute session score.
 
+    entropy         : Shannon entropy of phoneme distribution (normalized 0-1)
+    entropy_diphone : alpha * entropy_norm + (1 - alpha) * diphone_coverage_norm
+
+    Both components are normalized to [0, 1] before combining, making alpha
+    interpretable: 1.0 = pure entropy, 0.0 = pure diphone coverage.
+
+    Args:
+        alpha: Weight for entropy component (0-1). Only used in entropy_diphone mode.
+    """
+    total = np.sum(combined_vector)
+    if total == 0:
+        return 0.0
+
+    probs = combined_vector / total
+    probs_nonzero = probs[probs > 0]
+    entropy_norm = float(-np.sum(probs_nonzero * np.log2(probs_nonzero))) / MAX_ENTROPY
+
+    if method == "entropy":
+        return entropy_norm
+
+    # entropy_diphone
+    diphone_norm = len(combined_diphones) / TOTAL_DIPHONES
+    return alpha * entropy_norm + (1.0 - alpha) * diphone_norm
+
+
+# ---------------------------------------------------------------------------
+# Metrics (for evaluation only, not optimization)
+# ---------------------------------------------------------------------------
 
 def compute_entropy(combined: np.ndarray) -> float:
-    """Compute Shannon entropy of a phoneme count vector (bits)."""
     total = np.sum(combined)
     if total == 0:
         return 0.0
@@ -132,15 +144,11 @@ def compute_entropy(combined: np.ndarray) -> float:
 
 
 def compute_kl_divergence(combined: np.ndarray) -> float:
-    """
-    Compute KL divergence D(session || french_ref).
-    Lower = closer to natural spoken French. Unit: bits.
-    """
     total = np.sum(combined)
     if total == 0:
         return float("inf")
     epsilon = 1e-9
-    session_probs = combined / total + epsilon
+    session_probs = (combined / total) + epsilon
     session_probs /= session_probs.sum()
     ref = FRENCH_REF_PROBS + epsilon
     ref /= ref.sum()
@@ -148,11 +156,6 @@ def compute_kl_divergence(combined: np.ndarray) -> float:
 
 
 def compute_wasserstein(combined: np.ndarray) -> float:
-    """
-    Compute Wasserstein distance (EMD) between the session distribution
-    and the spoken French reference. Uses phoneme index as ordinal ground metric.
-    Lower = closer to natural spoken French.
-    """
     total = np.sum(combined)
     if total == 0:
         return float("inf")
@@ -161,76 +164,60 @@ def compute_wasserstein(combined: np.ndarray) -> float:
     return float(wasserstein_distance(positions, positions, session_probs, FRENCH_REF_PROBS))
 
 
-def get_phonemes(corpus: dict, cat: str, text_id: str) -> str:
-    """Convenience accessor for the precomputed phoneme string of a text."""
-    return corpus[cat][text_id]["phonemes"]
-
-
-def diphones_from_phoneme_string(phoneme_string: str) -> set:
-    """Extract diphone pairs from a space-separated phoneme sequence."""
-    phonemes = phoneme_string.split()
-    return {(phonemes[i], phonemes[i + 1]) for i in range(len(phonemes) - 1)}
-
-
 def compute_diphone_coverage(session: tuple, corpus: dict, categories: list) -> float:
-    """
-    Compute diphone coverage (%) for a session by pooling precomputed phoneme
-    sequences from all 4 categories and comparing against the full theoretical
-    diphone space (FRENCH_REF² = 33² = 1,089 possible pairs).
-
-    Returns:
-        Coverage percentage (0–100).
-    """
     observed = set()
-    for cat_idx in range(4):
-        phonemes = get_phonemes(corpus, categories[cat_idx], session[cat_idx])
-        if phonemes.strip():
-            observed |= diphones_from_phoneme_string(phonemes)
-    observed &= ALL_DIPHONES
-    return round(len(observed) / TOTAL_DIPHONES_POSSIBLE * 100, 1)
+    for cat_idx, cat in enumerate(categories):
+        observed.update(corpus[cat][session[cat_idx]]["diphones_set"])
+    return round(len(observed) / TOTAL_DIPHONES * 100, 1)
 
 
 # ---------------------------------------------------------------------------
-# Optimization
+# Optimization engine
 # ---------------------------------------------------------------------------
 
-def run_optimization(corpus: dict, method: str = "entropy") -> tuple:
+def run_optimization(corpus: dict, method: str = "entropy_diphone", alpha: float = 0.5) -> tuple:
     """
-    Globally optimal assignment of texts to sessions via exhaustive search.
+    Globally optimal session assignment via exhaustive search over (4!)^4 = 331,776 candidates.
+    Evaluates all 4 sessions simultaneously to avoid the myopia of greedy approaches.
 
-    Enumerates all (4!)^4 = 331,776 assignments and picks the one maximizing
-    the SUM of scores across all 4 sessions simultaneously.
+    Args:
+        method : 'entropy' or 'entropy_diphone'
+        alpha  : entropy weight in [0, 1] — only used by entropy_diphone
 
     Returns:
-        sessions   : List of 4 sessions, each a tuple of text_ids per category.
-        best_score : Total score of the winning assignment.
-        tied_count : Number of assignments tied at the best score.
+        sessions   : list of 4 sessions, each a tuple of text_ids per category
+        best_score : total score of the winning assignment
+        tied_count : number of assignments tied at the best score
     """
     categories = list(corpus.keys())
     all_perms = {cat: list(permutations(corpus[cat].keys())) for cat in categories}
 
     best_total_score = -np.inf
-    best_assignment = None
-    tied_count = 0
+    best_assignment  = None
+    tied_count       = 0
 
-    for p0 in all_perms[categories[0]]:
-        for p1 in all_perms[categories[1]]:
-            for p2 in all_perms[categories[2]]:
-                for p3 in all_perms[categories[3]]:
-                    assignment = (p0, p1, p2, p3)
+    # Local cache to avoid repeated dict lookups in the hot loop
+    cat_0, cat_1, cat_2, cat_3 = categories
+    c0, c1, c2, c3 = corpus[cat_0], corpus[cat_1], corpus[cat_2], corpus[cat_3]
+
+    for p0 in all_perms[cat_0]:
+        for p1 in all_perms[cat_1]:
+            for p2 in all_perms[cat_2]:
+                for p3 in all_perms[cat_3]:
                     total_score = 0.0
 
-                    for session_idx in range(4):
-                        combo = [assignment[cat_idx][session_idx] for cat_idx in range(4)]
-                        vecs = [get_vector(corpus, categories[cat_idx], combo[cat_idx]) for cat_idx in range(4)]
-                        combined = np.sum(vecs, axis=0)
-                        total_score += compute_score(combined, method)
+                    for idx in range(4):
+                        v0, d0 = c0[p0[idx]]["vector"], c0[p0[idx]]["diphones_set"]
+                        v1, d1 = c1[p1[idx]]["vector"], c1[p1[idx]]["diphones_set"]
+                        v2, d2 = c2[p2[idx]]["vector"], c2[p2[idx]]["diphones_set"]
+                        v3, d3 = c3[p3[idx]]["vector"], c3[p3[idx]]["diphones_set"]
+                        total_score += compute_score(v0+v1+v2+v3, d0|d1|d2|d3, method, alpha)
 
-                    if total_score > best_total_score:
+                    if total_score > best_total_score + 1e-9:
                         best_total_score = total_score
-                        best_assignment = assignment
-                        tied_count = 1
-                    elif total_score == best_total_score:
+                        best_assignment  = (p0, p1, p2, p3)
+                        tied_count       = 1
+                    elif abs(total_score - best_total_score) <= 1e-9:
                         tied_count += 1
 
     sessions = [
@@ -245,37 +232,20 @@ def run_optimization(corpus: dict, method: str = "entropy") -> tuple:
 # ---------------------------------------------------------------------------
 
 def evaluate_sessions(sessions: list, corpus: dict) -> dict:
-    """
-    Compute all KPIs for a set of sessions.
-
-    KPIs:
-        - min_coverage           : worst-case phoneme coverage across sessions (%)
-        - avg_cv                 : average coefficient of variation (SD/Mean)
-        - vulnerable_phonemes    : total phonemes appearing only 1 or 2 times
-        - session_entropies      : Shannon entropy per session (bits)
-        - session_kl             : KL divergence vs spoken French per session (bits)
-        - session_wasserstein    : Wasserstein distance vs spoken French per session
-        - session_diphone_cov    : diphone coverage % per session
-    """
     categories = list(corpus.keys())
-    coverages = []
-    coef_variations = []
-    session_entropies = []
-    session_kl = []
-    session_wasserstein = []
-    session_diphone_cov = []
+    coverages, coef_variations = [], []
+    session_entropies, session_kl, session_wasserstein, session_diphone_cov = [], [], [], []
     under_represented_counts = 0
 
     for session in sessions:
         combined_counts = np.zeros(len(FRENCH_REF))
         for cat_idx, cat in enumerate(categories):
-            combined_counts += get_vector(corpus, cat, session[cat_idx])
+            combined_counts += corpus[cat][session[cat_idx]]["vector"]
 
-        coverages.append((np.count_nonzero(combined_counts) / len(FRENCH_REF)) * 100)
+        coverages.append(np.count_nonzero(combined_counts) / len(FRENCH_REF) * 100)
 
         mean_val = np.mean(combined_counts)
-        sd_val = np.std(combined_counts)
-        coef_variations.append(sd_val / mean_val if mean_val > 0 else 0)
+        coef_variations.append(np.std(combined_counts) / mean_val if mean_val > 0 else 0)
 
         under_represented_counts += int(np.sum((combined_counts > 0) & (combined_counts < 3)))
 
@@ -299,99 +269,122 @@ def evaluate_sessions(sessions: list, corpus: dict) -> dict:
 # Display
 # ---------------------------------------------------------------------------
 
-TIE_THRESHOLD = int(331_776 * 0.001)  # 0.1% — below this, ties are negligible
+TIE_THRESHOLD = int(TOTAL_DIPHONES * 0.001)
 
 
-def print_sessions(sessions: list, corpus: dict, method: str, metrics: dict, best_score: float, tied_count: int):
-    """Print text assignments and per-session KPIs."""
+def print_sessions(sessions: list, corpus: dict, label: str, metrics: dict, best_score: float, tied_count: int):
     categories = list(corpus.keys())
 
-    print(f"\n  Sessions — {method.upper()} method")
-    print(f"  Total optimized score : {best_score:.4f}")
+    print(f"\n  Sessions — {label}")
+    print(f"  Total optimized score : {best_score:.6f}")
     print(f"  Ex-aequo assignments  : {tied_count:,} / 331,776")
     if tied_count > TIE_THRESHOLD:
-        print(f"  *** WARNING: {tied_count:,} assignments share the best score.")
-        print(f"  *** This method is NOT discriminating — results may be arbitrary.")
+        print(f"  *** WARNING: method is NOT discriminating ({tied_count:,} tied assignments)")
     print("  " + "-" * 70)
     print(f"  {'Session':<10} {'Entropy':>9} {'KL div':>8} {'Wasserstein':>13} {'Diphones':>10}")
     print("  " + "-" * 70)
 
     for i, session in enumerate(sessions):
-        ent = metrics["session_entropies"][i]
-        kl  = metrics["session_kl"][i]
-        wd  = metrics["session_wasserstein"][i]
-        dp  = metrics["session_diphone_cov"][i]
-        print(f"  Session {i + 1}   {ent:>7.4f}   {kl:>6.4f}   {wd:>11.4f}   {str(dp) + '%':>9}")
+        print(
+            f"  Session {i+1}"
+            f"   {metrics['session_entropies'][i]:>7.4f}"
+            f"   {metrics['session_kl'][i]:>6.4f}"
+            f"   {metrics['session_wasserstein'][i]:>11.4f}"
+            f"   {str(metrics['session_diphone_cov'][i]) + '%':>9}"
+        )
         for cat_idx, cat in enumerate(categories):
             print(f"    [{cat}] {session[cat_idx]}")
 
-    print()
+    print("  " + "-" * 70)
+
+
+def print_comparison_table(results: list[dict]):
+    """Print a side-by-side comparison table for all methods."""
+    labels = [r["label"] for r in results]
+
+    col_w = 16
+    header = f"{'Metric':<35}"
+    for label in labels:
+        header += f" | {label:<{col_w}}"
+    sep = "-" * (35 + (col_w + 3) * len(results))
+
+    def row(name, values):
+        line = f"{name:<35}"
+        for v in values:
+            line += f" | {str(v):<{col_w}}"
+        return line
+
+    print(f"\n{header}")
+    print(sep)
+    print(row("Worst-Case Phoneme Coverage",  [str(r['metrics']['min_coverage']) + '%'        for r in results]))
+    print(row("Distribution Dispersion (CV)", [r['metrics']['avg_cv']                         for r in results]))
+    print(row("Vulnerable Phones (< 3 occ.)", [r['metrics']['vulnerable_phonemes']             for r in results]))
+    print(row("Avg KL Divergence vs French",  [round(float(np.mean(r['metrics']['session_kl'])), 4)           for r in results]))
+    print(row("Avg Wasserstein vs French",    [round(float(np.mean(r['metrics']['session_wasserstein'])), 4)  for r in results]))
+    print(row("Avg Diphone Coverage",         [str(round(float(np.mean(r['metrics']['session_diphone_cov'])), 1)) + '%' for r in results]))
+    print(row("Ex-aequo Assignments",         [f"{r['tied']:,}/331,776"                        for r in results]))
+    print(sep)
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
+ALPHA = 0  # Entropy weight for entropy_diphone (0 = diphones only, 1 = entropy only)
+
 def main():
     print("=" * 75)
     print("Objective Pipeline Benchmarking Suite".center(75))
-    print("(Global Exhaustive Optimization — (4!)^4 assignments)".center(75))
-    print("(Reference: spoken French distribution — OpenSubtitles/OPUS)".center(75))
+    print(f"Entropy+Diphone alpha = {ALPHA}  (1.0 = pure entropy, 0.0 = pure diphone)".center(75))
     print("=" * 75)
 
     corpus = load_corpus()
 
-    sessions_div, score_div, ties_div = run_optimization(corpus, method="diversity")
-    metrics_div = evaluate_sessions(sessions_div, corpus)
+    # Run both methods
+    methods = [
+        {"key": "entropy",         "label": "Entropy",          "alpha": ALPHA},
+        {"key": "entropy_diphone", "label": f"Entropy+Diphone (α={ALPHA})", "alpha": ALPHA},
+    ]
 
-    sessions_ent, score_ent, ties_ent = run_optimization(corpus, method="entropy")
-    metrics_ent = evaluate_sessions(sessions_ent, corpus)
+    results = []
+    for m in methods:
+        print(f"\nRunning {m['label']}...")
+        sessions, score, tied = run_optimization(corpus, method=m["key"], alpha=m["alpha"])
+        metrics = evaluate_sessions(sessions, corpus)
+        results.append({
+            "label":    m["label"],
+            "sessions": sessions,
+            "score":    score,
+            "tied":     tied,
+            "metrics":  metrics,
+        })
 
-    # Aggregated KPIs
-    avg_kl_div  = round(float(np.mean(metrics_div["session_kl"])), 4)
-    avg_kl_ent  = round(float(np.mean(metrics_ent["session_kl"])), 4)
-    avg_wd_div  = round(float(np.mean(metrics_div["session_wasserstein"])), 4)
-    avg_wd_ent  = round(float(np.mean(metrics_ent["session_wasserstein"])), 4)
-    avg_dp_div  = round(float(np.mean(metrics_div["session_diphone_cov"])), 1)
-    avg_dp_ent  = round(float(np.mean(metrics_ent["session_diphone_cov"])), 1)
+    # Comparison table
+    print_comparison_table(results)
 
-    # Comparative KPI table
-    print(f"\n{'Metric Measured':<35} | {'Diversity Mode':<15} | {'Entropy Mode':<15}")
-    print("-" * 71)
-    print(f"{'Worst-Case Phoneme Coverage':<35} | {str(metrics_div['min_coverage']) + '%':<15} | {str(metrics_ent['min_coverage']) + '%':<15}")
-    print(f"{'Distribution Dispersion (CV)':<35} | {metrics_div['avg_cv']:<15} | {metrics_ent['avg_cv']:<15}")
-    print(f"{'Vulnerable Phones (Count < 3)':<35} | {metrics_div['vulnerable_phonemes']:<15} | {metrics_ent['vulnerable_phonemes']:<15}")
-    print(f"{'Avg KL Divergence vs French':<35} | {avg_kl_div:<15} | {avg_kl_ent:<15}")
-    print(f"{'Avg Wasserstein vs French':<35} | {avg_wd_div:<15} | {avg_wd_ent:<15}")
-    print(f"{'Avg Diphone Coverage':<35} | {str(avg_dp_div) + '%':<15} | {str(avg_dp_ent) + '%':<15}")
-    print(f"{'Ex-aequo Assignments':<35} | {str(ties_div) + '/331,776':<15} | {str(ties_ent) + '/331,776':<15}")
-    print("-" * 71)
+    # Per-session detail
+    for r in results:
+        print_sessions(r["sessions"], corpus, r["label"], r["metrics"], r["score"], r["tied"])
 
-    # Scientific verdict — majority vote across 5 criteria
-    ent_wins = sum([
-        metrics_ent["vulnerable_phonemes"] <= metrics_div["vulnerable_phonemes"],
-        metrics_ent["min_coverage"]        >= metrics_div["min_coverage"],
-        avg_kl_ent                         <= avg_kl_div,
-        avg_wd_ent                         <= avg_wd_div,
-        avg_dp_ent                         >= avg_dp_div,
-    ])
+    # Verdict
+    ent, edp = results[0], results[1]
+    ent_kl  = float(np.mean(ent["metrics"]["session_kl"]))
+    edp_kl  = float(np.mean(edp["metrics"]["session_kl"]))
+    ent_dp  = float(np.mean(ent["metrics"]["session_diphone_cov"]))
+    edp_dp  = float(np.mean(edp["metrics"]["session_diphone_cov"]))
 
     print("\n SCIENTIFIC VERDICT:")
-    if ent_wins >= 4:
-        print("ENTROPY approach is objectively superior.")
-        print("It produces sessions closer to natural spoken French with better diphone coverage.")
-    elif metrics_div["min_coverage"] > metrics_ent["min_coverage"]:
-        print("DIVERSITY approach is required.")
-        print("The entropy approach sacrificed phoneme presence to balance distribution.")
+    if edp_dp > ent_dp and edp_kl <= ent_kl + 0.002:
+        print(f"ENTROPY+DIPHONE (α={ALPHA}) is superior.")
+        print(f"  Diphone gain   : +{edp_dp - ent_dp:.1f}%")
+        print(f"  KL cost        : +{edp_kl - ent_kl:.4f} bits (negligible)")
+    elif edp_dp > ent_dp:
+        print(f"ENTROPY+DIPHONE gains diphone coverage (+{edp_dp - ent_dp:.1f}%)")
+        print(f"  but at a KL cost of +{edp_kl - ent_kl:.4f} bits vs pure entropy.")
+        print(f"  Adjust ALPHA downward if diphone coverage is the priority.")
     else:
-        print("Both methods are equivalent on coverage.")
-        print("Prefer ENTROPY for better acoustic regularity during recording sessions.")
-
-    print("=" * 75)
-
-    # Detailed session breakdown
-    print_sessions(sessions_div, corpus, "diversity", metrics_div, score_div, ties_div)
-    print_sessions(sessions_ent, corpus, "entropy",   metrics_ent, score_ent, ties_ent)
+        print("Both methods produce equivalent sessions for this corpus.")
+        print("Use ENTROPY — it is simpler and equally effective.")
 
     print("=" * 75)
 

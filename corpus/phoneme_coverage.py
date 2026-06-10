@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 
 FRENCH_REF = [
     'a', 'i', 'y', 'u', 'e', 'ɛ', 'ø', 'œ', 'o', 'ɔ', 'ə',  # Voyelles
-    'ɛ̃', 'ɑ̃', 'ɔ̃', 'œ̃',                                    # Nasales
+    'ɛ̃', 'ɑ̃', 'ɔ̃', 'œ̃',                                     # Nasales
     'p', 'b', 't', 'd', 'k', 'ɡ', 'f', 'v', 's', 'z',       # Consonnes
     'ʃ', 'ʒ', 'ʁ', 'l', 'm', 'n', #'ɲ',                      # Consonnes suite
     'j', 'w', #'ɥ'                                           # Semi-voyelles
@@ -69,7 +69,7 @@ def calculate_coverage(distribution:Counter) -> dict:
     ref_set = set(FRENCH_REF)
     covered = observed_phonemes.intersection(ref_set)
     missing = ref_set.difference(observed_phonemes)
-
+    print(covered)
     coverage_percentage = (len(covered) / len(FRENCH_REF)) * 100
 
     return {
@@ -83,7 +83,7 @@ def calculate_coverage(distribution:Counter) -> dict:
 if __name__ == "__main__":
     from text_analysis import analyze_phoneme_distribution
     phrases = [
-        "Bad Bunny est un artiste originaire de Porto Rico devenu l’une des figures majeures de la musique contemporaine. Né en 1994, il s’impose rapidement grâce à un style mêlant rap, musiques urbaines et influences caribéennes. Sa voix grave, son rythme particulier et sa manière très libre d’interpréter ses morceaux lui permettent de se distinguer dans un univers musical déjà très compétitif. Avant de connaître le succès, il travaillait dans un supermarché tout en diffusant ses créations sur internet. Ses premières productions attirent rapidement l’attention de producteurs et d’artistes influents, ce qui accélère sa carrière. En quelques années seulement, il devient l’un des chanteurs les plus écoutés au monde et participe à l’évolution de la musique latino-américaine sur la scène internationale. Au-delà de sa musique, Bad Bunny est également connu pour son apparence originale et son goût pour des vêtements souvent extravagants ou inattendus. Il utilise fréquemment la mode comme moyen d’expression personnelle et refuse de se limiter aux codes traditionnels de l’industrie musicale. Cette liberté artistique contribue fortement à son image publique. Ses concerts sont réputés pour leur énergie et leur mise en scène spectaculaire. Jeux de lumière, effets visuels, décors imposants et ambiance festive attirent un public très large. Il aborde aussi régulièrement des sujets sociaux et culturels liés à l’identité, à la jeunesse et aux inégalités. Aujourd’hui, Bad Bunny occupe une place importante dans la musique mondiale et influence une nouvelle génération d’artistes bien au-delà du monde hispanophone."
+        "éloigner"
         ]
     
     dist = analyze_phoneme_distribution(phrases)
