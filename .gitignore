@@ -25,4 +25,7 @@ __pycache__/
 *.svg
 *.pdf
 *.txt
+
+# --- Folders ---
 data/
+preprocessed/

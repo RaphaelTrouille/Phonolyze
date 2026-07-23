@@ -330,7 +330,7 @@ def print_comparison_table(results: list[dict]):
 # Main
 # ---------------------------------------------------------------------------
 
-ALPHA = 0  # Entropy weight for entropy_diphone (0 = diphones only, 1 = entropy only)
+ALPHA = 0.8  # Entropy weight for entropy_diphone (0 = diphones only, 1 = entropy only)
 
 def main():
     print("=" * 75)
