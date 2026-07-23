@@ -54,10 +54,10 @@ from pydantic import BaseModel, Field,field_validator
 # │            (ex: "TXT_001")                                                │
 # └───────────────────────────────────────────────────────────────────────────┘
 SESSION_MAPPING: dict[int, list[str]] = {
-    1: ["TXT_001", "TXT_005", "TXT_009", "TXT_013"],
-    2: ["TXT_002", "TXT_006", "TXT_010", "TXT_014"],
-    3: ["TXT_003", "TXT_007", "TXT_011", "TXT_015"],
-    4: ["TXT_004", "TXT_008", "TXT_012", "TXT_016"]
+    1: ["TXT_001", "TXT_007", "TXT_010", "TXT_015"],
+    2: ["TXT_002", "TXT_005", "TXT_009", "TXT_014"],
+    3: ["TXT_003", "TXT_006", "TXT_012", "TXT_016"],
+    4: ["TXT_004", "TXT_008", "TXT_011", "TXT_013"]
 }
 # JSON with processed data (run build_registry.py if failure to compile)
 CORPUS_REGISTRY_PATH = Path("data/processed/corpus_registry.json")
@@ -67,7 +67,7 @@ NATIVE_FRENCH_LABELS: set[str] = {"français", "francais", "fr", "french"}
 NATIVE_FRENCH_REGIONS: set[str] = {"france", "fr"}
 
 # AUDIO PARAMETERS
-SAMPLE_RATE: int = 48000
+SAMPLE_RATE: int = 44100
 CHANNELS: int = 1
 BIT_DEPTH: int = 16
 SUBTYPE: str = 'PCM_16'
@@ -276,7 +276,8 @@ def ask(prompt: str, default: Optional[str] = None) -> str:
         if value:
             return value
         if default is not None:
-            print(f"    [!] Required field")
+            return default
+        print(f"    [!] Required field")
         
 
 def ask_choice(prompt: str, choices: list[str]) -> str:
@@ -582,8 +583,49 @@ def display_session_dashboard(session_matrix: dict[int, dict[tuple[str, str], li
 # ---------------------------------------------------------------------------
 # COLLECTING SPEAKER METADATA
 # ---------------------------------------------------------------------------
+def ask_from_registry(
+    registry: dict[str, dict],
+    field: str,
+    prompt: str,
+) -> str:
+    """
+    Display unique values already present in speaker_registry.json.
 
-def collect_speaker_profile(metadata_dir: Path) -> SpeakerSchema:
+    Example
+    -------
+    [1] France
+    [2] Belgium
+    [3] Armenia
+    [0] Other
+    """
+
+    values = sorted({
+        entry[field].strip()
+        for entry in registry.values()
+        if entry.get(field)
+    })
+
+    while True:
+        print(f"\n{prompt}")
+        for i, value in enumerate(values, start=1):
+            print(f"  [{i}] {value}")
+        print("  [0] Other")
+
+        choice = input("\nChoice : ").strip()
+
+        if choice == "0":
+            return input(f"Enter new {field}: ").strip()
+
+        try:
+            idx = int(choice)
+            if 1 <= idx <= len(values):
+                return values[idx - 1]
+        except ValueError:
+            pass
+
+        print("Invalid choice.")
+
+def collect_speaker_profile(metadata_dir: Path, speaker_registry: dict[str, dict]) -> SpeakerSchema:
     """Collects speaker metadata via CLI and validates with Pydantic."""
 
     section("Speaker Profile Information")
@@ -598,13 +640,13 @@ def collect_speaker_profile(metadata_dir: Path) -> SpeakerSchema:
             speaker_id = ask("Speaker ID (format SPK_XXX)", default=suggested_id)
             age = ask_int("Age", min_val=18, max_val=100)
             gender = ask_choice("Gender", ["M", "F"])
-            native_language = ask("Mother tongue (L1, ex: français, anglais, mandarin...)")
-            region = ask("Geographical area (ex: Britannique, Belge, Amérique latine...)")
+            native_language = ask_from_registry(speaker_registry, "native_language", "Mother tongue")
+            region = ask_from_registry(speaker_registry, "region", "Country")
             french_level = ask_choice(
                 "CEFR level of French proficiency", ["A1", "A2", "B1", "B2", "C1", "C2", "native"]
                 )
             experience = ask_float(
-                "Years of exposure to french language (ex: études, vie dans un pays francophone...)", min_val=0, max_val=age,
+                "Years of exposure to french language (ex: études, vie dans un pays francophone...)", min_val=0, max_val=age
                                     )
             speaker = SpeakerSchema(
                 speaker_id=speaker_id,
@@ -1131,7 +1173,7 @@ def main() -> None:
     speaker_registry = load_speaker_registry(SPEAKER_REGISTRY_PATH)
     
     # 6. Speaker profile
-    speaker = collect_speaker_profile(metadata_dir)
+    speaker = collect_speaker_profile(metadata_dir, speaker_registry)
     accent  = detect_accent(speaker.native_language, speaker.region)
 
     # 7. Session profile
